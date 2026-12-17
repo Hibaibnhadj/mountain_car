@@ -39,8 +39,8 @@ AGENT_CODE = "outputs/agent_code.py"
 DRIVE_RUNS = "/content/drive/MyDrive/mountain_car_runs"
 THRESHOLD = -110.0          # reward threshold of MountainCar-v0 (quality gate)
 
-FULL = {"SEEDS": [0, 1, 2], "N_EPISODES": 50_000, "TILE_EPISODES": 20_000, "DQN_EPISODES": 1_000, "N_TEST": 100}
-QUICK = {"SEEDS": [0], "N_EPISODES": 5_000, "TILE_EPISODES": 3_000, "DQN_EPISODES": 300, "N_TEST": 20}
+FULL = {"SEEDS": [0, 1, 2, 3, 4], "N_EPISODES": 50_000, "TILE_EPISODES": 20_000, "DQN_EPISODES": 1_000, "N_TEST": 100}
+QUICK = {"SEEDS": [0, 1], "N_EPISODES": 5_000, "TILE_EPISODES": 3_000, "DQN_EPISODES": 300, "N_TEST": 20}
 
 
 def set_notebook(path):
@@ -79,7 +79,7 @@ def check_data():
 # ----------------------------------------------------------------------------------------------
 # 3. track: one MLflow run per (configuration, seed) trained in the notebook
 # ----------------------------------------------------------------------------------------------
-HYPERPARAMETERS = ["method", "cells", "tilings", "alpha", "gamma", "epsilon", "decay",
+HYPERPARAMETERS = ["method", "cells", "tilings", "alpha", "gamma", "epsilon", "decay", "lam", "check",
                    "hidden", "lr", "batch", "buffer", "train_every", "target_every", "eps_end", "eps_steps"]
 
 
