@@ -1,9 +1,12 @@
 """MLflow pipeline for the Mountain Car project.
-Steps: execute notebook -> data gate -> track -> package -> model gate + register -> deployment check.
+Steps: execute notebook -> data gate -> track -> package -> model gate + register -> deployment check + gate, then alias "champion".
 
     python pipeline.py --quick          # smoke test (1 seed, small budgets)
     python pipeline.py                  # full run
     python pipeline.py --reuse-drive    # Colab, Google Drive already mounted
+
+A full run without --reuse-drive retrains all runs (about 75 for the full setting).
+--quick always uses its own folder (runs_quick), even with --reuse-drive.
 """
 import argparse, glob, json, os, pickle, sys
 
@@ -15,7 +18,7 @@ import pandas as pd
 import papermill as pm
 from mlflow.entities import Metric
 
-THRESHOLD = -110          # model gate: test score must be better than this
+THRESHOLD = -110          # model and deployment gates: the score must be better than this
 MODEL_NAME = "mountaincar-agent"
 
 # Code of the packaged model: {agent_code} is filled with the notebook cells tagged "agent"
@@ -38,8 +41,7 @@ class Agent(mlflow.pyfunc.PythonModel):
         with open(context.artifacts["agent"], "rb") as f:
             a = pickle.load(f)
         cfg, m = a["cfg"], a["model"]
-        self.policy = dqn_policy(m) if cfg["method"] == "DQN" else tabular_policy(
-            m, TileCoder(cfg["cells"], cfg.get("tilings", 1)))
+        self.policy = tabular_policy(m, TileCoder(cfg["cells"], cfg.get("tilings", 1)))
 
     def predict(self, context, model_input, params=None):
         return np.array([self.policy((p, v)) for p, v in model_input[["position", "velocity"]].values])
@@ -52,7 +54,7 @@ def execute(notebook, args, run_dir):
     """Step 1: run the notebook with the pipeline's parameters."""
     params = {"USE_DRIVE": False, "RUN_DIR": run_dir}
     if args.quick:
-        params.update(SEEDS=[0], N_EPISODES=500, TILE_EPISODES=200, DQN_EPISODES=20, N_TEST=10)
+        params.update(SEEDS=[0], N_EPISODES=500, TILE_EPISODES=200, N_TEST=10)
     pm.execute_notebook(notebook, "executed_notebook.ipynb", parameters=params, kernel_name="python3")
     return params
 
@@ -91,6 +93,9 @@ def track(run_dir):
     mlflow.log_artifact("models/runs.csv")
     mlflow.log_artifacts("figures", "figures")
     mlflow.log_artifact("executed_notebook.ipynb")
+    n_runs, n_configs = len(runs), runs["config"].nunique()
+    print(f"Tracked {n_runs} runs of {n_configs} configurations")
+    return n_runs, n_configs
 
 
 def package(notebook):
@@ -108,22 +113,22 @@ def package(notebook):
 
 
 def register(info, quick):
-    """Step 5: model gate, then Model Registry. A smoke test uses a separate name and no gate."""
+    """Step 5: model gate, then Model Registry (no alias yet). A smoke test uses a separate name and no gate."""
     with open("models/best_agent.pkl", "rb") as f:
         best = pickle.load(f)
     runs = pd.read_csv("models/runs.csv")
-    score = float(runs[(runs.config == best["name"]) & (runs.seed == best["seed"])].test.iloc[0])
-    mlflow.log_metric("best_test_score", score)
+    row = runs[(runs.config == best["name"]) & (runs.seed == best["seed"])].iloc[0]
+    score = float(row["test"])
+    mlflow.log_metrics({"best_test_score": score, "best_validation_score": float(row["validation"])})
     if not quick and score <= THRESHOLD:
         sys.exit(f"Model gate failed: test score {score:.1f} is not better than {THRESHOLD}")
     name = MODEL_NAME + ("-smoketest" if quick else "")
     version = mlflow.register_model(info.model_uri, name).version
-    mlflow.MlflowClient().set_registered_model_alias(name, "champion", version)
-    return f"models:/{name}@champion"
+    return f"models:/{name}/{version}"
 
 
-def deployment_check(uri, episodes=20):
-    """Step 6: load from the registry and drive the car on new episodes."""
+def deployment_check(uri, quick, episodes=20):
+    """Step 6: load the new version from the registry, drive new episodes, gate, then set "champion"."""
     model, env, scores = mlflow.pyfunc.load_model(uri), gym.make("MountainCar-v0"), []
     for i in range(episodes):
         s, _ = env.reset(seed=900_000 + i)
@@ -136,6 +141,12 @@ def deployment_check(uri, episodes=20):
     mlflow.log_metrics({"deploy_mean_score": float(np.mean(scores)),
                         "deploy_success_rate": float(np.mean(np.array(scores) > -200))})
     print(f"Deployment check: mean score {np.mean(scores):.1f} over {episodes} episodes")
+    if not quick and np.mean(scores) <= THRESHOLD:
+        sys.exit(f"Deployment gate failed: mean score {np.mean(scores):.1f} is not better than {THRESHOLD}; "
+                 f"alias 'champion' not set on {uri}")
+    name, version = uri.removeprefix("models:/").split("/")
+    mlflow.MlflowClient().set_registered_model_alias(name, "champion", version)
+    print(f"Alias 'champion' set on {uri}")
 
 
 def main():
@@ -149,7 +160,7 @@ def main():
     found = sorted(glob.glob("mountain_car_tdsp*.ipynb"))
     notebook = args.notebook or (found[0] if found else sys.exit("Notebook not found"))
     run_dir = "runs_quick" if args.quick else "runs"
-    if args.reuse_drive:
+    if args.reuse_drive and not args.quick:
         if not os.path.isdir("/content/drive/MyDrive"):
             sys.exit("Mount Drive first, in a Colab cell: from google.colab import drive; drive.mount('/content/drive')")
         run_dir = "/content/drive/MyDrive/mountain_car_runs"
@@ -162,7 +173,7 @@ def main():
         print("3/6 Track runs");       track(run_dir)
         print("4/6 Package agent");    info = package(notebook)
         print("5/6 Register");         uri = register(info, args.quick)
-        print("6/6 Deployment check"); deployment_check(uri)
+        print("6/6 Deployment check"); deployment_check(uri, args.quick)
 
 
 if __name__ == "__main__":
